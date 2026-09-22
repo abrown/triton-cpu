@@ -89,4 +89,18 @@ def LowerSMEMicrokernelToLLVM : Pass<"lower-sme-microkernel-to-llvm", "mlir::Mod
     let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
 
+def ConvertVectorToLLVMCPU : Pass<"convert-vector-to-llvm-cpu", "mlir::ModuleOp"> {
+    let summary = "Lower the vector dialect to LLVM (SME microkernels)";
+
+    let description = [{
+        The default path of upstream's `convert-vector-to-llvm`, without the
+        optional target-specific dialects (Neon, SVE, X86) that pass depends on.
+        Used by the SME lowering pipeline after `convert-arm-sme-to-llvm`.
+    }];
+
+    let dependentDialects = ["mlir::LLVM::LLVMDialect",
+                             "mlir::arith::ArithDialect",
+                             "mlir::memref::MemRefDialect"];
+}
+
 #endif

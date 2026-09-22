@@ -1,20 +1,20 @@
 import functools
 import triton
 import os
-import subprocess
 import tempfile
 import time
 import platform
-import importlib.resources
-from pathlib import Path
 
-import triton.backends.cpu.knobs as cpu_knobs
+import triton_cpu_backend.knobs as cpu_knobs
 from triton.runtime.build import compile_module_from_src
 from triton.backends.driver import DriverBase
 from triton.backends.compiler import GPUTarget
 
-# for locating libTritonCPURuntime
-_triton_C_dir = str(importlib.resources.files(triton).joinpath("_C"))
+import triton_cpu_backend
+
+# for locating libcpu_utils (installed alongside the plugin library)
+_triton_cpu_lib_dir = str(triton_cpu_backend.PLUGIN_LIBRARY.parent) if triton_cpu_backend.PLUGIN_LIBRARY else os.path.dirname(
+    os.path.realpath(__file__))
 
 
 def _driver_use_nexus() -> bool:
@@ -61,7 +61,7 @@ def system_ccflags():
 
 @functools.lru_cache()
 def library_dirs():
-    lib_dirs = [_triton_C_dir]
+    lib_dirs = [_triton_cpu_lib_dir]
     if is_macos():
         lib_dirs.extend([os.fspath(os.path.join(external_openmp_path(), "lib"))])
         lib_dirs.extend([os.fspath(os.path.join(external_boost_path(), "lib"))])

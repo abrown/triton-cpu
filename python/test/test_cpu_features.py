@@ -6,7 +6,7 @@ import triton.language as tl
 
 from triton._internal_testing import (numpy_random, to_triton, get_current_target)
 
-import triton.backends.cpu.compiler as cpu_compiler
+import triton_cpu_backend.compiler as cpu_compiler
 
 
 def is_cpu():

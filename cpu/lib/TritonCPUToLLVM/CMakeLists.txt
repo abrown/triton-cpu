@@ -17,10 +17,9 @@ add_triton_library(TritonCPUToLLVM
     TritonCPUToLLVM.cpp
     TargetInfo.cpp
     Utility.cpp
+    VectorToLLVM.cpp
 
     DEPENDS
     TritonCPUConversionPassIncGen
-
-    LINK_LIBS PUBLIC
-    MLIRArmSMEDialect
+    TritonCPUTableGen
 )

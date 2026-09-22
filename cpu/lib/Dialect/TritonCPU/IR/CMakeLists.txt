@@ -4,7 +4,4 @@ add_triton_library(TritonCPUIR
 
   DEPENDS
   TritonCPUTableGen
-
-  LINK_LIBS PUBLIC
-  TritonIR
 )

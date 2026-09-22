@@ -12,22 +12,42 @@ import subprocess
 import sysconfig
 import warnings
 
-import triton.backends.cpu.driver as cpu_driver
-import triton.backends.cpu.knobs as cpu_knobs
+import triton_cpu_backend
+import triton_cpu_backend.driver as cpu_driver
+import triton_cpu_backend.knobs as cpu_knobs
 from triton import knobs
-from triton._C.libtriton import cpu, ir, llvm, passes
+from triton._C.libtriton import ir, llvm, passes
 from triton.backends.compiler import BaseBackend, GPUTarget, Language
 from triton.runtime.build import _find_compiler
+
+# The plugin's passes, registered by `import triton_cpu_backend`.
+cpu = passes.plugin
 
 
 @functools.lru_cache()
 def get_cpu_features():
-    return cpu.get_processor_features()
+    return triton_cpu_backend.host_cpu_features()
 
 
 @functools.lru_cache()
 def get_cpu_name():
-    return cpu.get_processor_name()
+    return triton_cpu_backend.host_cpu_name()
+
+
+@functools.lru_cache()
+def get_target_triple():
+    return triton_cpu_backend.host_triple()
+
+
+def get_max_vector_width_bits(features: str) -> int:
+    """The widest vector register implied by an LLVM `-mattr` feature string."""
+    enabled = {f for f in features.split(",") if f.startswith("+")}
+    if "+avx512f" in enabled:
+        return 512  # AVX-512 foundation
+    if "+avx" in enabled:
+        return 256  # AVX/AVX2 (both set +avx)
+    # safe minimum for any modern target
+    return 128
 
 
 @dataclass(frozen=True)
@@ -109,7 +129,9 @@ class CPUBackend(BaseBackend):
         return {"triton.language.extra.libdevice": None}
 
     def load_dialects(self, ctx):
-        cpu.load_dialects(ctx)
+        # The TritonCPU dialect is registered with Triton by `import
+        # triton_cpu_backend`, so `ir.load_dialects` already loaded it.
+        pass
 
     @staticmethod
     def get_tensor_specialization(arg, **kwargs):
@@ -148,7 +170,7 @@ class CPUBackend(BaseBackend):
         passes.ttir.add_reorder_broadcast(pm)
         passes.common.add_cse(pm)
 
-        cpu.passes.ttgpuir.add_make_persistent_kernel(pm)
+        cpu.add_tritoncpu_make_persistent_kernel(pm)
         passes.common.add_inliner(pm)
         passes.ttir.add_triton_licm(pm)
 
@@ -164,10 +186,12 @@ class CPUBackend(BaseBackend):
         num_ctas = 1
 
         passes.ttir.add_convert_to_ttgpuir(pm, "cpu", options.num_warps, options.warp_size, num_ctas)
-        cpu.passes.ttgpuir.add_coalesce(pm, max_vector_width=cpu.get_max_vector_width_bits(options.features))
+        cpu.add_tritoncpu_coalesce(pm, [f"max-vector-width={get_max_vector_width_bits(options.features)}"])
         passes.ttgpuir.add_remove_layout_conversions(pm)
-        cpu.passes.ttgpuir.add_accelerate_matmul(pm, canonicalize_k_loop=options.tile_and_fuse,
-                                                 sme_vector_override=options.enable_sme)
+        cpu.add_tritoncpu_accelerate_matmul(pm, [
+            f"canonicalize-k-loop={str(options.tile_and_fuse).lower()}",
+            f"sme-vector-override={str(options.enable_sme).lower()}",
+        ])
         passes.ttgpuir.add_remove_layout_conversions(pm)
 
         passes.ttgpuir.add_optimize_thread_locality(pm)
@@ -180,7 +204,7 @@ class CPUBackend(BaseBackend):
 
         passes.common.add_symbol_dce(pm)
         if options.tile_and_fuse is True:
-            cpu.passes.ttgpuir.add_tile_and_fuse(pm)
+            cpu.add_tritoncpu_tile_and_fuse(pm)
             # canonicalize immediately to remove duplicate generic args
             passes.common.add_canonicalizer(pm)
         passes.common.add_sccp(pm)
@@ -200,7 +224,7 @@ class CPUBackend(BaseBackend):
         passes.gluon.add_canonicalizer(pm)
         passes.common.add_sccp(pm)
         passes.ttir.add_loop_aware_cse(pm)
-        cpu.passes.ttgpuir.add_make_persistent_kernel(pm)
+        cpu.add_tritoncpu_make_persistent_kernel(pm)
         passes.common.add_inliner(pm)
 
         passes.gluon.add_canonicalizer(pm)
@@ -217,25 +241,18 @@ class CPUBackend(BaseBackend):
         pm.enable_debug()
 
         if options.enable_sme:
-            cpu.passes.ttcpuir.add_outline_dot_microkernel(pm)
-            cpu.passes.ttcpuir.add_lower_dot_microkernel_to_sme(pm)
-            passes.common.add_inliner(pm)
-            passes.common.add_canonicalizer(pm)
-            cpu.passes.armsme.add_convert_arm_sme_to_scf(pm)
+            # Lowers `tt.dot` to SME microkernels, down to LLVM (including its
+            # own SCF loops), so the generic SCF -> CF below is a no-op there.
+            cpu.add_tritoncpu_lower_sme(pm)
 
         passes.convert.add_scf_to_cf(pm)
         passes.convert.add_index_to_llvmir(pm)  # TODO: needed?
 
-        if options.enable_sme:
-            cpu.passes.armsme.add_convert_arm_sme_to_llvm(pm)
-            cpu.passes.armsme.add_convert_vector_to_llvm(pm)
-            cpu.passes.armsme.add_lower_sme_microkernel_to_llvm(pm)
+        cpu.add_tritoncpu_allocate_shared_memory(pm)
 
-        cpu.passes.ttcpuir.add_allocate_shared_memory(pm)
-
-        cpu.passes.ttcpuir.add_to_llvmir(pm)
-        cpu.passes.ttcpuir.add_masked_ops_to_llvm(pm)
-        cpu.passes.ttcpuir.add_shared_memory_global_conversion(pm)
+        cpu.add_tritoncpu_to_llvm(pm)
+        cpu.add_tritoncpu_masked_ops_to_llvm(pm)
+        cpu.add_tritoncpu_shared_memory_global_conversion(pm)
         passes.common.add_canonicalizer(pm)
         passes.common.add_cse(pm)
 
@@ -246,12 +263,13 @@ class CPUBackend(BaseBackend):
         passes.common.add_symbol_dce(pm)
         pm.run(mod, "make_llir")
 
-        # LLVM-IR (MLIR) -> LLVM-IR (LLVM)
-        cpu.init_cpu_targets()
+        # LLVM-IR (MLIR) -> LLVM-IR (LLVM). The target triple is carried by the
+        # MLIR module: `llvm.to_module` copies `llvm.target_triple` over.
+        triple = get_target_triple()
+        mod.set_attr("llvm.target_triple", ir.builder(mod.context).get_string_attr(triple))
         context = llvm.context()
         llvm_mod = llvm.to_module(mod, context)
-        cpu.attach_target_triple(llvm_mod, cpu.get_default_target_triple())
-        llvm.attach_datalayout(llvm_mod, cpu.get_default_target_triple(), options.arch, options.features)
+        llvm.attach_datalayout(llvm_mod, triple, options.arch, options.features)
 
         llvm.optimize_module(llvm_mod, llvm.OPTIMIZE_O3, options.arch, options.features, [], options.enable_fp_fusion)
         metadata["shared"] = src.get_int_attr("ttg.shared")
@@ -271,13 +289,13 @@ class CPUBackend(BaseBackend):
         features = options.features
         if len(features) == 0 and options.arch == 'apple-m4':
             features = "+sme"
-        return llvm.translate_to_asm(src, cpu.get_default_target_triple(), options.arch, features, flags,
-                                     options.enable_fp_fusion, False, False)
+        return llvm.translate_to_asm(src, get_target_triple(), options.arch, features, flags, options.enable_fp_fusion,
+                                     False, False)
 
     @staticmethod
     def make_library(src, metadata, options):
-        # uses the LLVM assembler
-        obj_bytes = cpu.assemble_cpu(src, cpu.get_default_target_triple(), options.arch, options.features)
+        # uses LLVM's integrated assembler
+        obj_bytes = triton_cpu_backend.assemble(src, get_target_triple(), options.arch, options.features)
 
         # uses the system linker
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -324,5 +342,11 @@ class CPUBackend(BaseBackend):
 
     @functools.lru_cache()
     def hash(self):
+        # Key the cache on the plugin binary, so a rebuilt backend does not
+        # serve stale kernels.
+        h = hashlib.sha256()
+        if triton_cpu_backend.PLUGIN_LIBRARY is not None:
+            st = triton_cpu_backend.PLUGIN_LIBRARY.stat()
+            h.update(f"{triton_cpu_backend.PLUGIN_LIBRARY}:{st.st_size}:{st.st_mtime_ns}".encode())
         version = 0.1
-        return f"{version}-{self.target.arch}"
+        return f"{version}-{self.target.arch}-{h.hexdigest()[:16]}"

@@ -1,58 +1,170 @@
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/)
-include_directories(${CMAKE_CURRENT_BINARY_DIR}/)
+# ---------------------------------------------------------------------------
+# triton-cpu-backend: an out-of-tree CPU backend for Triton, built as a
+# triton-ext plugin.
+#
+# Builds a single shared library, `libtriton_cpu_backend.so`, containing the
+# TritonCPU dialect, its passes and the TritonCPU -> LLVM conversion, plus the
+# `tritonGetPluginInfo()` entry point that registers them with Triton (see
+# plugin/ExportTritonCPU.cpp). The library is bundled into the
+# `triton_cpu_backend` wheel and loaded on import (see
+# python/triton_cpu_backend/__init__.py).
+#
+# Driven by scikit-build-core (`pip install .`), or configured directly:
+#
+#   cmake -S . -B build -G Ninja \
+#       -DLLVM_INSTALL_DIR=/path/to/llvm \
+#       -DPython_EXECUTABLE=$(which python)
+#   cmake --build build
+# ---------------------------------------------------------------------------
+cmake_minimum_required(VERSION 3.20)
+
+# The plugin must be compiled with the same compiler *family* as libtriton.
+# MLIR resolves the TypeID of op traits (e.g. `OpTrait::IsTerminator`) from
+# `__PRETTY_FUNCTION__`, whose formatting differs between GCC and Clang for the
+# function-local type MLIR uses there; mixing compilers makes libtriton and the
+# plugin disagree about which ops are terminators and the like, with crashes
+# deep inside the verifier as the only symptom. The official Triton wheels are
+# built with Clang, so default to it when the user did not choose a compiler.
+# (plugin/ExportTritonCPU.cpp double-checks this at load time.)
+if(NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+  find_program(TRITON_CPU_CLANGXX NAMES clang++ clang++-21 clang++-20 clang++-19 clang++-18 clang++-17)
+  find_program(TRITON_CPU_CLANG NAMES clang clang-21 clang-20 clang-19 clang-18 clang-17)
+  if(TRITON_CPU_CLANGXX AND TRITON_CPU_CLANG)
+    set(CMAKE_C_COMPILER "${TRITON_CPU_CLANG}")
+    set(CMAKE_CXX_COMPILER "${TRITON_CPU_CLANGXX}")
+  endif()
+endif()
+
+project(triton_cpu_backend LANGUAGES C CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/triton-ext/cmake/triton-ext.cmake")
+configure_triton_extension()
+
+option(TRITON_CPU_ALLOW_ANY_COMPILER
+  "Do not insist on a Clang-family compiler (only sensible for a libtriton built with the same compiler)" OFF)
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT TRITON_CPU_ALLOW_ANY_COMPILER)
+  message(FATAL_ERROR
+    "The compiler (${CMAKE_CXX_COMPILER_ID}) must match libtriton's, which is "
+    "Clang for the official Triton wheels; see the note at the top of "
+    "CMakeLists.txt. Install clang or set CXX=clang++, or pass "
+    "-DTRITON_CPU_ALLOW_ANY_COMPILER=ON if your libtriton was built with "
+    "${CMAKE_CXX_COMPILER_ID}.")
+endif()
+
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# The sources include headers as `cpu/include/...` (and their TableGen output
+# as `cpu/include/....inc`), relative to the repository root.
+include_directories(${CMAKE_CURRENT_SOURCE_DIR})
+include_directories(${CMAKE_CURRENT_BINARY_DIR})
 
 set(triton_cpu_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 
-add_subdirectory(utils)
+# ---------------------------------------------------------------------------
+# add_triton_library(): the same OBJECT-library recipe as upstream Triton, so
+# that cpu/**/CMakeLists.txt need no changes to build in- or out-of-tree.
+# ---------------------------------------------------------------------------
+set_property(GLOBAL PROPERTY TRITON_CPU_LIBS "")
+function(add_triton_library name)
+  cmake_parse_arguments(ARG "" "" "DEPENDS;LINK_LIBS" ${ARGN})
+  set_property(GLOBAL APPEND PROPERTY TRITON_CPU_LIBS ${name})
+  add_library(${name} OBJECT)
+  target_sources(${name}
+    PRIVATE ${ARG_UNPARSED_ARGUMENTS}
+    INTERFACE $<TARGET_OBJECTS:${name}>
+  )
+  if(ARG_DEPENDS)
+    add_dependencies(${name} ${ARG_DEPENDS})
+  endif()
+  if(ARG_LINK_LIBS)
+    target_link_libraries(${name} PUBLIC ${ARG_LINK_LIBS})
+  endif()
+  target_compile_options(${name} PRIVATE -fno-exceptions -fno-rtti)
+endfunction()
 
-set(CPU_LLVM_LIBS "")
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" OR # Linux arm64
-    CMAKE_SYSTEM_PROCESSOR MATCHES "arm64" OR # macOS arm64
-    CMAKE_OSX_ARCHITECTURES MATCHES "arm64")  # also macOS arm64
-    list(APPEND CPU_LLVM_LIBS
-        LLVMAArch64CodeGen
-        LLVMAArch64AsmParser
-    )
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64")
-    list(APPEND CPU_LLVM_LIBS
-        LLVMX86CodeGen
-        LLVMX86AsmParser
-    )
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64le")
-    list(APPEND CPU_LLVM_LIBS
-      LLVMPowerPCAsmParser
-      LLVMPowerPCCodeGen
-    )
-else()
-  message(FATAL_ERROR "LLVM codegen/ASM parser libs: This HW architecture (${CMAKE_SYSTEM_PROCESSOR}) is not configured in cmake lib dependencies.")
-endif()
+# ---------------------------------------------------------------------------
+# MLIR static archives that libtriton does NOT link, so the plugin must bring
+# them along. These are linked by *path* rather than through the imported
+# CMake targets: the imported targets would transitively drag core LLVM/MLIR
+# into the plugin, duplicating libtriton's copies (duplicated `cl::opt`
+# registrations abort at load; duplicated TypeIDs break dialect lookups).
+# Everything else these archives reference resolves from the already-loaded
+# libtriton at dlopen time.
+# ---------------------------------------------------------------------------
+function(triton_cpu_llvm_archives out_var)
+  set(_archives "")
+  foreach(lib ${ARGN})
+    list(APPEND _archives "${LLVM_LIBRARY_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}${lib}${CMAKE_STATIC_LIBRARY_SUFFIX}")
+  endforeach()
+  set(${out_var} "${_archives}" PARENT_SCOPE)
+endfunction()
 
-set(ARM_SME_LIBS "")
-list(APPEND ARM_SME_LIBS
+# NOTE: the host's LLVM target (X86, AArch64, ...) is *not* listed here on
+# purpose. Triton's prebuilt LLVM is configured with the build host as the
+# native target and libtriton links lld (for the AMD backend), which pulls in
+# every configured target; so the host target is already in libtriton. Linking
+# a second copy here registers its `cl::opt`s twice and aborts at load time.
+# The plugin only *initializes* the host target (see
+# plugin/ExportTritonCPU.cpp).
+set(ARM_SME_LIBS
   MLIRArmSMEToSCF
   MLIRArmSMEToLLVM
   MLIRArmSMEToLLVMIRTranslation
-  MLIRVectorToLLVMPass
+  MLIRArmSMETransforms
+  MLIRArmSMEDialect
+  MLIRArithToArmSME
+  MLIRVectorToArmSME
+  MLIRVectorToLLVM
+  MLIRVectorTransforms
+  MLIRTensorDialect
 )
 
+triton_cpu_llvm_archives(TRITON_CPU_EXTRA_ARCHIVES ${ARM_SME_LIBS})
+
+# ---------------------------------------------------------------------------
+# Dialect, passes, conversion; and the fiber-barrier runtime library.
+# ---------------------------------------------------------------------------
 add_subdirectory(cpu)
-if(TRITON_BUILD_PYTHON_MODULE)
-  add_triton_plugin(TritonCPU ${CMAKE_CURRENT_SOURCE_DIR}/triton_cpu.cc LINK_LIBS TritonCPUToLLVM)
-  target_link_libraries(TritonCPU PRIVATE ${CPU_LLVM_LIBS} ${ARM_SME_LIBS} Python3::Module nanobind-static)
+add_subdirectory(utils)
+
+# ---------------------------------------------------------------------------
+# Plugin library.
+# ---------------------------------------------------------------------------
+get_property(_triton_cpu_libs GLOBAL PROPERTY TRITON_CPU_LIBS)
+
+add_library(${TRITON_EXT_NAME} SHARED
+  plugin/ExportTritonCPU.cpp
+  plugin/CApi.cpp
+)
+target_compile_options(${TRITON_EXT_NAME} PRIVATE -fno-exceptions -fno-rtti)
+target_compile_definitions(${TRITON_EXT_NAME} PRIVATE
+  TRITON_EXT_VERSION="${TRITON_EXT_VERSION}")
+
+# Shared compile flags + link-only-against-libtriton (single source of truth).
+target_link_libraries(${TRITON_EXT_NAME} PRIVATE
+  ${_triton_cpu_libs}
+  triton_ext::plugin
+  ${TRITON_CPU_EXTRA_ARCHIVES}
+)
+if(NOT APPLE)
+  # The archives may reference each other in either order.
+  target_link_options(${TRITON_EXT_NAME} PRIVATE
+    -Wl,--start-group ${TRITON_CPU_EXTRA_ARCHIVES} -Wl,--end-group)
 endif()
-if(TRITON_BUILD_UT)
-  add_subdirectory(unittest)
-endif()
 
-add_subdirectory(test)
+set_target_properties(${TRITON_EXT_NAME} PROPERTIES
+  PREFIX "lib"
+  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
+  CXX_STANDARD 20)
 
-# uKernel Libs
+install(TARGETS ${TRITON_EXT_NAME} cpu_utils
+        LIBRARY DESTINATION triton_cpu_backend)
 
+# ---------------------------------------------------------------------------
+# uKernel libs
+# ---------------------------------------------------------------------------
 option(BUILD_SLEEF "Build SLEEF library" OFF)
 if(BUILD_SLEEF)
   include(ExternalProject)
-
-  # Sleef
 
   set(SLEEF_SRC_DIR "${CMAKE_BINARY_DIR}/_deps/sleef-src")
 
@@ -68,7 +180,6 @@ if(BUILD_SLEEF)
 
   ExternalProject_Add(sleef
     PREFIX ${SLEEF_SRC_DIR}
-    # Or if you want to pull from git directly:
     GIT_REPOSITORY https://github.com/shibatch/sleef.git
     GIT_TAG master
 
@@ -84,8 +195,7 @@ if(BUILD_SLEEF)
 
     BINARY_DIR ${CMAKE_BINARY_DIR}/_deps/sleef-build
 
-    # Control which steps happen
-    UPDATE_DISCONNECTED 1    # don’t re-fetch every time
+    UPDATE_DISCONNECTED 1    # don't re-fetch every time
     INSTALL_DIR ${SLEEF_INSTALL_DIR}
   )
 
@@ -96,15 +206,6 @@ if(BUILD_SLEEF)
     set(SLEEF_LIB_PATH ${SLEEF_INSTALL_DIR}/lib/libsleef.a)
   endif()
 
-  # Add a custom step to copy libsleef.a after install
-  ExternalProject_Add_Step(sleef copy_lib
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
-    COMMAND ${CMAKE_COMMAND} -E copy ${SLEEF_LIB_PATH} ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
-    DEPENDEES install
-    ALWAYS 1
-  )
-
-  # So you can depend on a phony target to ensure the copy happens
-  add_custom_target(sleef_artifact ALL DEPENDS ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
-  add_dependencies(sleef_artifact sleef)
+  add_dependencies(${TRITON_EXT_NAME} sleef)
+  install(FILES ${SLEEF_LIB_PATH} DESTINATION triton_cpu_backend)
 endif()

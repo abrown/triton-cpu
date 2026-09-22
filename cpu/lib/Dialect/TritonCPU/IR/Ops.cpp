@@ -124,6 +124,8 @@ LogicalResult GenericOp::verify() {
   // inside the body). Scan all blocks to find the unique ttc.yield.
   cpu::YieldOp yieldOp;
   for (Block &block : body) {
+    if (!block.mightHaveTerminator())
+      return emitOpError("body region blocks must end with a terminator");
     auto y = dyn_cast<cpu::YieldOp>(block.getTerminator());
     if (!y)
       continue;

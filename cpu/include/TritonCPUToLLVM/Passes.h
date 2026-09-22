@@ -34,6 +34,7 @@ createSharedMemoryGlobalConversionPass();
 std::unique_ptr<OperationPass<ModuleOp>> createOutlineDotMicrokernelPass();
 std::unique_ptr<OperationPass<ModuleOp>> createLowerDotMicrokernelToSMEPass();
 std::unique_ptr<OperationPass<ModuleOp>> createLowerSMEMicrokernelToLLVMPass();
+std::unique_ptr<OperationPass<ModuleOp>> createConvertVectorToLLVMCPUPass();
 
 #define GEN_PASS_REGISTRATION
 #include "cpu/include/TritonCPUToLLVM/Passes.h.inc"

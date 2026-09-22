@@ -1,20 +1,46 @@
 [build-system]
-requires = ["setuptools>=40.8.0", "cmake>=3.20,<4.0", "ninja>=1.11.1", "nanobind==2.10.2"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=1.0", "ninja"]
+build-backend = "scikit_build_core.build"
 
-[tool.mypy]
-mypy_path = "$MYPY_CONFIG_FILE_DIR/python"
-files = [
-    "python/triton/knobs.py",
-    "python/triton/runtime/build.py",
-    "python/triton/runtime/driver.py",
-    "python/triton/_utils.py",
-    "python/test/unit/test_knobs.py",
-    "python/test/unit/runtime/test_build.py",
-    "python/test/unit/runtime/test_compilation_listener.py",
-]
-exclude = ["/build/"]
-follow_imports = "silent"
+[project]
+name = "triton-cpu-backend"
+version = "0.1.0"
+description = "CPU backend for Triton, distributed as a triton-ext plugin"
+requires-python = ">=3.10"
+dependencies = ["torch"]
+
+# Triton discovers the backend through this entry point: it imports
+# `triton_cpu_backend.compiler` and `triton_cpu_backend.driver`.
+[project.entry-points."triton.backends"]
+cpu = "triton_cpu_backend"
+
+[tool.triton-ext]
+status = "experimental"
+enabled = true
+
+[tool.scikit-build]
+cmake.version = ">=3.20"
+cmake.build-type = "Release"
+wheel.exclude = ["**/__pycache__/**", "**/*.pyc", "lib/**"]
+
+# Bundle the pure-Python package. CMake installs libtriton_cpu_backend.so and
+# libcpu_utils.so into triton_cpu_backend/ using `install()` (see
+# CMakeLists.txt).
+[tool.scikit-build.wheel.packages]
+triton_cpu_backend = "python/triton_cpu_backend"
+
+# By default scikit-build-core points CMake at the compiler Python was built
+# with (GCC on Linux); the plugin must instead use libtriton's compiler family
+# (Clang for the official wheels, see CMakeLists.txt). Managing CC/CXX here
+# leaves them to the user's environment, or, when unset, to CMakeLists.txt's
+# own default.
+[tool.scikit-build.env]
+CC = {env = "CC"}
+CXX = {env = "CXX"}
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["test", "python/test"]
 
 [tool.yapf]
 based_on_style = "pep8"
@@ -24,14 +50,9 @@ each_dict_entry_on_separate_line=false
 split_before_named_assigns = false
 split_complex_comprehension = true
 
-# We're incrementally switching from autopep8 to ruff.
-[tool.autopep8]
-aggressive = 1
-ignore = "E501,E701,E731,W690,W503"
-max_line_length = 88
-
 [tool.ruff]
 line-length = 120
+extend-exclude = ["triton-ext"]
 
 [tool.ruff.lint]
 ignore = ["E501", "E701", "E731", "E741"]

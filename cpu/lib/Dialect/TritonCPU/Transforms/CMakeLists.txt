@@ -6,7 +6,5 @@ add_triton_library(TritonCPUTransforms
 
     DEPENDS
     TritonCPUTransformsIncGen
-
-    LINK_LIBS PUBLIC
-    TritonGPUIR
+    TritonCPUTableGen
 )
