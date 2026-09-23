@@ -4,8 +4,6 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass
-from importlib.metadata import metadata
-from pathlib import Path
 from types import ModuleType
 from typing import Dict, Tuple
 import subprocess
@@ -182,7 +180,7 @@ class CPUBackend(BaseBackend):
     @staticmethod
     def make_ttgir(mod, metadata, options):
         pm = ir.pass_manager(mod.context)
-        dump_enabled = pm.enable_debug()
+        pm.enable_debug()
         num_ctas = 1
 
         passes.ttir.add_convert_to_ttgpuir(pm, "cpu", options.num_warps, options.warp_size, num_ctas)

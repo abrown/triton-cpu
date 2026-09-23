@@ -9,19 +9,25 @@ on:
         required: true
         type: string
 
+# Triton publishes no macOS nightly wheels, so unlike the Linux job this one
+# builds Triton from source (with TRITON_EXT_ENABLED, so that the plugin can
+# resolve its symbols from libtriton) before building the backend against it.
 jobs:
   integration-tests-macos:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       matrix:
         runner: ${{ fromJson(inputs.matrix) }}
     env:
       RUNNER_TYPE: ${{ matrix.runner[0] }}
       TRITON_BUILD_WITH_CLANG_LLD: "TRUE"
+      TRITON_EXT_ENABLED: 1
     steps:
-      - name: Checkout CPU Plugin
+      - name: Checkout CPU backend
         uses: actions/checkout@v7
+        with:
+          submodules: true
       - name: Set up Python 3.12
         uses: actions/setup-python@v7
         with:
@@ -43,23 +49,14 @@ jobs:
         run: |
           brew update
           brew install ccache llvm@20 lld coreutils libomp boost
-      - name: Apply Triton patches
+      - name: Apply Triton test patches
         working-directory: ./triton
         run: |
           git apply -v ${GITHUB_WORKSPACE}/.github/patches/*.patch
       - name: Compute cache keys
         id: cache-key
         run: |
-          triton_file="${GITHUB_WORKSPACE}/triton.txt"
-
-          # Check if files exist before proceeding
-          if [[ ! -f "$triton_file" ]]; then
-            echo "Error: Required dependency files are missing."
-            exit 1
-          fi
-
-          # Process the files if they exist
-          echo "triton=$(cat $triton_file | cut -c 1-8)" >> $GITHUB_OUTPUT
+          echo "triton=$(cut -c 1-8 triton.txt)" >> $GITHUB_OUTPUT
         shell: bash
       - name: Cache build dependencies
         uses: actions/cache@v6
@@ -81,19 +78,20 @@ jobs:
       - name: Update PATH
         run: |
           echo "$HOME/.local/bin" >> $GITHUB_PATH
-          echo "/opt/homebrew/opt/llvm/bin" >> $GITHUB_PATH
+          echo "/opt/homebrew/opt/llvm@20/bin" >> $GITHUB_PATH
       - name: Create venv
         run: |
           python3 -m venv ~/.venv
           source ~/.venv/bin/activate
           python3 -m pip install --upgrade pip
-      - name: Install torch
+      - name: Install Python dependencies
         run: |
           source ~/.venv/bin/activate
-          python -m pip install --upgrade pip
+          python -m pip install -r triton-ext/requirements.txt
           python -m pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/test/cpu
+          python -m pip install pytest-xdist
           pip freeze
-      - name: Install Triton
+      - name: Build and install Triton
         env:
           TRITON_BUILD_WITH_O1: "true"
           # macos-latest has 3 vcpus and 7GB DRAM, to save memory we limit the number of jobs to 3
@@ -101,72 +99,85 @@ jobs:
           MAX_JOBS: 3
           # Add elapsed time in seconds to ninja status to monitor where build stalls
           NINJA_STATUS: "[%f/%t, %es elapsed] "
+          CC: /opt/homebrew/opt/llvm@20/bin/clang
+          CXX: /opt/homebrew/opt/llvm@20/bin/clang++
+          CXXFLAGS: -stdlib=libc++
+          LDFLAGS: -L/opt/homebrew/opt/llvm@20/lib
         working-directory: ./triton
         run: |
           source ~/.venv/bin/activate
           nproc
           echo "PATH is '$PATH'"
           ccache --zero-stats
-          export PATH="/opt/homebrew/opt/llvm@20/bin:$PATH"
-          export CC="/opt/homebrew/opt/llvm@20/bin/clang"
-          export CXX="/opt/homebrew/opt/llvm@20/bin/clang++"
-          export CXXFLAGS="-stdlib=libc++"
-          export LDFLAGS="-L/opt/homebrew/opt/llvm@20/lib"
           which clang++
           clang++ --version
-          TRITON_PLUGIN_DIRS=${GITHUB_WORKSPACE} make dev-install
+          # An installed wheel, not an editable install: the backend is built
+          # against the wheel's headers and libtriton.
+          python -m pip install -r python/requirements.txt
+          python -m pip wheel . --no-build-isolation --no-deps -w dist -v
+          python -m pip install dist/triton-*.whl
       - name: CCache Stats
         run: ccache --print-stats
+      - name: Build and install the CPU backend
+        env:
+          TRITON_BACKENDS_IN_TREE: 1
+          CC: /opt/homebrew/opt/llvm@20/bin/clang
+          CXX: /opt/homebrew/opt/llvm@20/bin/clang++
+        run: |
+          source ~/.venv/bin/activate
+          # Triton's build downloaded the LLVM it was built against.
+          export LLVM_INSTALL_DIR=$(ls -d ~/.triton/llvm/llvm-*-macos-*)
+          echo "LLVM_INSTALL_DIR=${LLVM_INSTALL_DIR}"
+          make build
+          make install
 
+      - name: Run local tests
+        run: |
+          source ~/.venv/bin/activate
+          make test
       - name: Run CPU-specific tutorial clones
-        working-directory: ./triton
+        env:
+          TRITON_DEFAULT_BACKEND: "cpu"
+          MPLBACKEND: Agg
+        run: |
+          source ~/.venv/bin/activate
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python python/tutorials/02-fused-softmax.py
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python python/tutorials/03-matrix-multiplication.py
+      - name: Run fused-attention tests
         env:
           TRITON_DEFAULT_BACKEND: "cpu"
         run: |
-            source ~/.venv/bin/activate
-            TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python ../python/tutorials/02-fused-softmax.py
-            TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python ../python/tutorials/03-matrix-multiplication.py
-
-      - name: Run lit tests
-        working-directory: ./triton
-        run: |-
           source ~/.venv/bin/activate
-          make test-lit
-          export BUILD_DIR="$(cd python; python -c 'from build_helpers import get_cmake_dir; print(get_cmake_dir())')"
-          ninja -C ${BUILD_DIR} check-triton-cpu-lit-tests
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python -m pytest python/tutorials/06-fused-attention.py
+
+      # Upstream Triton's tests, run against the installed wheel;
+      # `--import-mode=importlib` keeps `python/triton` in the checkout from
+      # shadowing the installed package.
       - name: Run python tests on CPU
         working-directory: ./triton
+        env:
+          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu
         run: |
           source ~/.venv/bin/activate
-
           pip install -r python/test-requirements.txt
 
           skip_expr=$(python3 -c "tests = [l.strip() for l in open('../test/filtered_test_list.txt') if l.strip()]; print(' or '.join(tests))")
 
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 python -m pytest -n 4 --device "cpu" python/test/unit/language/test_core.py -k "not (${skip_expr})"
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 python/test/unit/language/test_core.py -k "not (${skip_expr})"
 
-          python -m pytest --device "cpu" python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
-      - name: Run tutorial 01 on CPU
-        working-directory: ./triton
-        run: |
-          source ~/.venv/bin/activate
-          # MPLBackend disables matplotlib from popping up the graph and hanging
-          MPLBACKEND=Agg python python/tutorials/01-vector-add.py
-      - name: Run fused-attention tests
-        working-directory: ./triton
-        run: |
-          source ~/.venv/bin/activate
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python -m pytest ../python/tutorials/06-fused-attention.py
+          $PYTEST python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
       - name: Run gluon tests
         working-directory: ./triton
         run: |
           source ~/.venv/bin/activate
-          TRITON_CPU_WARP_SIZE=4 python -m pytest --device "cpu" python/test/gluon/test_core.py -k "test_copy_kernel"
-      - name: Run C++ unittests
+          TRITON_CPU_WARP_SIZE=4 python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu python/test/gluon/test_core.py -k "test_copy_kernel"
+      - name: Run tutorial 01 on CPU
         working-directory: ./triton
+        env:
+          MPLBACKEND: Agg
         run: |
           source ~/.venv/bin/activate
-          make test-cpp
+          python python/tutorials/01-vector-add.py
       - name: Inspect cache directories
         run: |
           mkdir -p ~/.triton

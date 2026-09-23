@@ -19,165 +19,140 @@ jobs:
         runner: ${{ fromJson(inputs.matrix) }}
     env:
       RUNNER_TYPE: ${{ matrix.runner[0] }}
-      TRITON_BUILD_WITH_CCACHE: "true"
-      TRITON_BUILD_WITH_CLANG_LLD: "TRUE"
-      TRITON_USE_ASSERT_ENABLED_LLVM: "TRUE"
       TRITON_DISABLE_LINE_INFO: 1
-      PROTON_SKIP_PC_SAMPLING_TEST: 1
-      PYTHON: "python3"
-      CCACHE_COMPRESS: "true"
     steps:
-      - name: Install ccache and boost
-        run: sudo apt-get update && sudo apt-get install -y ccache libboost-fiber-dev
-      - name: Checkout CPU Plugin
+      - name: Install boost and clang
+        run: sudo apt-get update && sudo apt-get install -y libboost-fiber-dev clang
+      - name: Checkout CPU backend
         uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
       - name: Fetch Triton upstream Commit Hash
         shell: bash
         run: |
           TRITON_COMMIT_HASH="$(cat triton.txt)"
           echo "Found Triton commit hash: ${TRITON_COMMIT_HASH}"
           echo "triton_commit_hash=${TRITON_COMMIT_HASH}" >> ${GITHUB_ENV}
+          echo "triton_short_hash=${TRITON_COMMIT_HASH:0:8}" >> ${GITHUB_ENV}
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r triton-ext/requirements.txt
+          python -m pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/test/cpu
+          python -m pip install knexus pytest-xdist py-cpuinfo
+          pip freeze
+      - name: Print CPU information
+        run: cpuinfo
+      - name: Install Triton nightly wheel
+        # A wheel for the pinned commit, built upstream with TRITON_EXT_ENABLED;
+        # the Python-3.12+ wheels are abi3.
+        run: |
+          WHEEL=$(python triton-ext/ci/download_triton_wheel.py nightly "triton-*+git${triton_short_hash}-cp312-abi3-*x86_64*.whl")
+          pip install "$WHEEL"
+      - name: Compute LLVM artifact name
+        id: llvm
+        # The LLVM build Triton pins at our commit, named the way Triton's CI
+        # publishes it: `<hash>-<os>-<arch>-<build-number>`. Spelled out in
+        # full so that download_llvm.py does not fall back to triton-ext's own
+        # Triton pin (ci/triton-hash.txt) for the missing fields.
+        working-directory: triton-ext/ci
+        run: |
+          ARTIFACT=$(python - <<'EOF'
+          import os, requests, probe_sysinfo
+          info = requests.get(f"https://raw.githubusercontent.com/triton-lang/triton/{os.environ['triton_commit_hash']}/cmake/llvm-info.json").json()
+          os_name, arch = probe_sysinfo.run(refine_os=True)
+          print(f"{info['llvm_hash'][:8]}-{os_name}-{arch}-{info['build_number']}")
+          EOF
+          )
+          echo "LLVM artifact: ${ARTIFACT}"
+          echo "artifact=${ARTIFACT}" >> $GITHUB_OUTPUT
+      - name: Cache LLVM artifact
+        id: cache-llvm
+        uses: actions/cache@v6
+        with:
+          path: triton-ext/llvm-${{ steps.llvm.outputs.artifact }}
+          key: llvm-${{ steps.llvm.outputs.artifact }}
+      - name: Download LLVM artifact
+        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        # Extracted into triton-ext/, where triton-ext's cmake looks for it.
+        working-directory: triton-ext
+        run: python ci/download_llvm.py ${{ steps.llvm.outputs.artifact }}
+      - name: Build and install the CPU backend
+        env:
+          # The backend is a plugin loaded through the `triton.backends`
+          # entry point, so `import triton` fails while the plugin is absent
+          # or being rebuilt. Skip entry-point discovery for the build's own
+          # `import triton` probe.
+          TRITON_BACKENDS_IN_TREE: 1
+        run: |
+          make build
+          make install
+      - name: Run local tests
+        run: make test
+
+      - name: Run CPU-specific tutorial clones
+        env:
+          TRITON_DEFAULT_BACKEND: "cpu"
+          MPLBACKEND: Agg
+        run: |
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python python/tutorials/02-fused-softmax.py
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python python/tutorials/03-matrix-multiplication.py
+      - name: Run fused-attention tests
+        env:
+          TRITON_DEFAULT_BACKEND: "cpu"
+        run: |
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python -m pytest python/tutorials/06-fused-attention.py
+
+      # Upstream Triton's tests, run against the installed wheel. Only the
+      # source tree is needed (no build); `--import-mode=importlib` keeps
+      # `python/triton` in the checkout from shadowing the installed package.
       - name: Checkout Triton upstream repo
         uses: actions/checkout@v7
         with:
           repository: triton-lang/triton
           path: triton
-          submodules: true
           ref: ${{ env.triton_commit_hash }}
-      - name: Apply Triton patches
+      - name: Apply Triton test patches
         working-directory: ./triton
-        run: |
-          git apply -v ${GITHUB_WORKSPACE}/.github/patches/*.patch
-      - name: Compute cache keys
-        id: cache-key
-        run: |
-          triton_file="${GITHUB_WORKSPACE}/triton.txt"
-
-          # Check if files exist before proceeding
-          if [[ ! -f "$triton_file" ]]; then
-            echo "Error: Required dependency files are missing."
-            exit 1
-          fi
-
-          # Process the files if they exist
-          echo "triton=$(cat $triton_file | cut -c 1-8)" >> $GITHUB_OUTPUT
-        shell: bash
-      - name: Cache build dependencies
-        uses: actions/cache@v6
-        with:
-          # Note that we cannot use environment variables here given there is
-          # no shell to interpret them in the paths.
-          path: |
-            ~/.triton/llvm
-            ~/.triton/nvidia
-            ~/.triton/json
-          key: ${{ runner.os }}-${{ runner.arch }}-triton-${{ steps.cache-key.outputs.triton }}
-      - name: Inspect cache directories
-        run: |
-          mkdir -p ~/.triton
-          du -h -d 1 ~/.triton
-
-          mkdir -p ~/.ccache
-          du -h -d 1 ~/.ccache
-      - name: Update PATH
-        run: |
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: Install torch
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/test/cpu
-          python -m pip install knexus
-          pip freeze
-      - name: Print CPU information
-        run: |
-          python -m pip install py-cpuinfo
-          cpuinfo
-      - name: Install Triton
-        working-directory: ./triton
-        run: |
-          nproc
-          echo "PATH is '$PATH'"
-          ccache --zero-stats
-          MAX_JOBS=8 TRITON_PLUGIN_DIRS=${GITHUB_WORKSPACE} make dev-install
-      - name: CCache Stats
-        run: ccache --print-stats
-
-      - name: Run local tests
-        working-directory: ./triton
-        run: python -m pytest ../python/test --ignore=../python/test/nexus
-
-      - name: Run CPU-specific tutorial clones
-        working-directory: ./triton
-        env:
-          TRITON_DEFAULT_BACKEND: "cpu"
-        run: |
-            TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python ../python/tutorials/02-fused-softmax.py
-            TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python ../python/tutorials/03-matrix-multiplication.py
-
-      # Triton tests.
-      - name: Run lit tests
-        working-directory: ./triton
-        run: |
-          make test-lit
-          export BUILD_DIR="$(cd python; python -c 'from build_helpers import get_cmake_dir; print(get_cmake_dir())')"
-          ninja -C ${BUILD_DIR} check-triton-cpu-lit-tests
+        run: git apply -v ${GITHUB_WORKSPACE}/.github/patches/*.patch
       - name: Run python tests on CPU
         working-directory: ./triton
+        env:
+          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu
         run: |
           pip install -r python/test-requirements.txt
 
           skip_expr=$(python3 -c "tests = [l.strip() for l in open('../test/filtered_test_list.txt') if l.strip()]; print(' or '.join(tests))")
 
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 python -m pytest -n 4 --device "cpu" python/test/unit/language/test_core.py -k "not (${skip_expr})"
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 python/test/unit/language/test_core.py -k "not (${skip_expr})"
 
-          TRITON_CPU_WARP_SIZE=4 python -m pytest --device "cpu" python/test/unit/language/test_core.py -k "(test_reduce1d or test_load_store_same_ptr) and not test_reduce1d[1-sum-float16-512]"
+          TRITON_CPU_WARP_SIZE=4 $PYTEST python/test/unit/language/test_core.py -k "(test_reduce1d or test_load_store_same_ptr) and not test_reduce1d[1-sum-float16-512]"
 
-          python -m pytest --device "cpu" python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
-      - name: Run tutorial 01 on CPU
-        working-directory: ./triton
-        run: python python/tutorials/01-vector-add.py
-      - name: Run fused-attention tests
-        working-directory: ./triton
-        env:
-          TRITON_DEFAULT_BACKEND: "cpu"
-        run: |
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python -m pytest ../python/tutorials/06-fused-attention.py
-
+          $PYTEST python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
       - name: Run gluon tests
         working-directory: ./triton
         run: |
-          TRITON_CPU_WARP_SIZE=4 python -m pytest --device "cpu" python/test/gluon/test_core.py -k "test_copy_kernel"
-      - name: Run interpreter tests
+          TRITON_CPU_WARP_SIZE=4 python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu python/test/gluon/test_core.py -k "test_copy_kernel"
+      - name: Run tutorial 01 on CPU
         working-directory: ./triton
-        if: false
-        run: make test-interpret
-      - name: Run regression tests
-        working-directory: ./triton
-        if: false
-        run: make test-regression
-      - name: Run C++ unittests
-        working-directory: ./triton
-        run: make test-cpp
+        env:
+          MPLBACKEND: Agg
+        run: python python/tutorials/01-vector-add.py
 
       # Nexus-backed CPU path (separate process from local tests above)
       - name: Run Nexus tests
-        working-directory: ./triton
         env:
           NEXUS_LOG_ENABLE: "1"
-        run: python -m pytest ../python/test/nexus
-
-      - name: Inspect cache directories
-        run: |
-          mkdir -p ~/.triton
-          du -h -d 1 ~/.triton
-
-          mkdir -p ~/.ccache
-          du -h -d 1 ~/.ccache
+        run: make test-nexus
 
       - name: Upload kernel artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: kernels
+          name: kernels-${{ matrix.runner[0] }}
           path: ~/.triton/cache
           retention-days: 14

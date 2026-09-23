@@ -14,38 +14,32 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout CPU Plugin
+      - name: Checkout CPU backend
         uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: python -m pip install -r triton-ext/requirements.txt
       - name: Fetch Triton upstream Commit Hash
         shell: bash
         run: |
           TRITON_COMMIT_HASH="$(cat triton.txt)"
           echo "Found Triton commit hash: ${TRITON_COMMIT_HASH}"
           echo "triton_commit_hash=${TRITON_COMMIT_HASH}" >> ${GITHUB_ENV}
-      - name: Checkout Triton upstream repo
-        uses: actions/checkout@v7
-        with:
-          repository: triton-lang/triton
-          path: triton
-      - name: Get the latest Triton commit hash
-        working-directory: ./triton
+      - name: Get the latest Triton commit hash with a nightly wheel
+        # The backend is built against a nightly Triton wheel, so the pin must
+        # be a commit that has one; not every upstream commit does.
         run: |
-          git fetch origin
-          LATEST_COMMIT=$(git rev-parse HEAD)
+          LATEST_COMMIT=$(python triton-ext/ci/fetch_triton_hash.py)
           echo "Latest Triton commit hash: ${LATEST_COMMIT}"
-          echo "${LATEST_COMMIT}" > ../triton.txt
-      - name: Apply Triton patches for pre-commit files
-        working-directory: ./triton
-        run: |
-          git apply -v ${GITHUB_WORKSPACE}/.github/patches/.pre-commit-config.yaml.patch
+          echo "${LATEST_COMMIT}" > triton.txt
       - name: Compare hashes
         id: compare
         run: |
-          if [ -f triton.txt ]; then
-            new_hash=$(cat triton.txt)
-          else
-            new_hash=""
-          fi
+          new_hash=$(cat triton.txt)
           old_hash=${{ env.triton_commit_hash }}
 
           echo "New hash: $new_hash"
@@ -56,15 +50,20 @@ jobs:
           else
             echo "changed=false" >> $GITHUB_OUTPUT
           fi
-      - name: Create PR Body
-        run: |
-          echo "Update `triton.txt` with the latest commit hash from Triton." > pr-body.md
+      - name: Checkout Triton upstream repo
+        if: steps.compare.outputs.changed == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: triton-lang/triton
+          path: triton
+          ref: ${{ env.new_triton_commit_hash }}
       - name: Update format files
         if: steps.compare.outputs.changed == 'true'
         run: |
           cp ./triton/.clang-format .clang-format
-          cp ./triton/.pre-commit-config.yaml .pre-commit-config.yaml
-          cp ./triton/pyproject.toml pyproject.toml
+      - name: Create PR Body
+        run: |
+          echo "Update \`triton.txt\` with the latest commit hash from Triton that has a nightly wheel." > pr-body.md
       - name: Create pull request
         if: steps.compare.outputs.changed == 'true'
         uses: peter-evans/create-pull-request@v8
@@ -73,8 +72,6 @@ jobs:
           add-paths: |
             triton.txt
             .clang-format
-            .pre-commit-config.yaml
-            pyproject.toml
           commit-message: "Update Triton commit hash to `${{ env.new_triton_commit_hash }}`"
           title: "[${{ github.event.schedule && 'Scheduled' || 'Manual' }}] Update Triton Commit Hash to `${{ env.new_triton_commit_hash }}`"
           body-path: pr-body.md

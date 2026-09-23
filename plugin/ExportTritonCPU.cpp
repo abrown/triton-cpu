@@ -15,11 +15,11 @@
 #include "triton/Tools/PluginUtils.h"
 
 #include "mlir/Conversion/ArmSMEToLLVM/ArmSMEToLLVM.h"
+#include "mlir/Conversion/ArmSMEToSCF/ArmSMEToSCF.h"
+#include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OperationSupport.h"
-#include "mlir/Conversion/ArmSMEToSCF/ArmSMEToSCF.h"
-#include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Target/LLVMIR/Dialect/ArmSME/ArmSMEToLLVMIRTranslation.h"
@@ -133,14 +133,13 @@ void registerLowerSME() {
 // Per-pass add/register callbacks.
 //===----------------------------------------------------------------------===//
 
-#define TRITON_CPU_PASS(NAME, CREATE)                                         \
-  void add_##NAME(PassManager *pm, const std::vector<std::string> &args) {    \
-    addPassWithOptions(pm, CREATE(), args);                                   \
+#define TRITON_CPU_PASS(NAME, CREATE)                                          \
+  void add_##NAME(PassManager *pm, const std::vector<std::string> &args) {     \
+    addPassWithOptions(pm, CREATE(), args);                                    \
   }                                                                            \
   void register_##NAME() {                                                     \
-    ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {               \
-      return CREATE();                                                         \
-    });                                                                        \
+    ::mlir::registerPass(                                                      \
+        []() -> std::unique_ptr<::mlir::Pass> { return CREATE(); });           \
   }
 
 // TritonGPU-level transforms.
@@ -184,16 +183,23 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
            "wheels); see CMakeLists.txt.\n";
     // Triton reports an API-version mismatch as a clean error rather than
     // dereferencing a null result, so hand it a deliberately invalid version.
-    static plugin::PluginInfo invalid = {0, "TritonCPUBackend", TRITON_EXT_VERSION,
-                                         nullptr, 0, nullptr, 0, nullptr, 0,
+    static plugin::PluginInfo invalid = {0,
+                                         "TritonCPUBackend",
+                                         TRITON_EXT_VERSION,
+                                         nullptr,
+                                         0,
+                                         nullptr,
+                                         0,
+                                         nullptr,
+                                         0,
                                          TRITON_VERSION};
     return &invalid;
   }
   initializeHostTargets();
 
   static plugin::PassInfo passes[] = {
-      {"tritoncpu_accelerate_matmul", TRITON_EXT_VERSION,
-       add_accelerate_matmul, register_accelerate_matmul},
+      {"tritoncpu_accelerate_matmul", TRITON_EXT_VERSION, add_accelerate_matmul,
+       register_accelerate_matmul},
       {"tritoncpu_coalesce", TRITON_EXT_VERSION, add_coalesce,
        register_coalesce},
       {"tritoncpu_make_persistent_kernel", TRITON_EXT_VERSION,
@@ -212,8 +218,7 @@ TRITON_PLUGIN_API plugin::PluginInfo *tritonGetPluginInfo() {
       {"tritoncpu_outline_dot_microkernel", TRITON_EXT_VERSION,
        add_outline_dot_microkernel, register_outline_dot_microkernel},
       {"tritoncpu_lower_dot_microkernel_to_sme", TRITON_EXT_VERSION,
-       add_lower_dot_microkernel_to_sme,
-       register_lower_dot_microkernel_to_sme},
+       add_lower_dot_microkernel_to_sme, register_lower_dot_microkernel_to_sme},
       {"tritoncpu_lower_sme_microkernel_to_llvm", TRITON_EXT_VERSION,
        add_lower_sme_microkernel_to_llvm,
        register_lower_sme_microkernel_to_llvm},

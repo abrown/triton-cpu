@@ -116,9 +116,9 @@ TRITON_CPU_API int triton_cpu_assemble(const char *assembly, size_t assemblyLen,
   std::string diagnostics;
   llvm::raw_string_ostream diagStream(diagnostics);
   llvm::SourceMgr srcMgr;
-  srcMgr.AddNewSourceBuffer(llvm::MemoryBuffer::getMemBuffer(
-                                llvm::StringRef(assembly, assemblyLen)),
-                            llvm::SMLoc());
+  srcMgr.AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(assembly, assemblyLen)),
+      llvm::SMLoc());
   srcMgr.setDiagHandler(
       [](const llvm::SMDiagnostic &diag, void *context) {
         if (diag.getKind() != llvm::SourceMgr::DK_Warning)
