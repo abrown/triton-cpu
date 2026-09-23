@@ -1,4 +1,4 @@
-// RUN: triton-opt %s -split-input-file --tritoncpu-accelerate-matmul="canonicalize-k-loop=true" | FileCheck %s
+// RUN: cpu_opt.py %s -split-input-file --tritoncpu-accelerate-matmul="canonicalize-k-loop=true" | %filecheck %s
 
 // K-loop with two pointer iter args and an accumulator is rewritten to carry
 // only the accumulator; pointer arithmetic is inlined per iteration as

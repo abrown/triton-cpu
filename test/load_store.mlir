@@ -1,10 +1,12 @@
-// RUN: triton-opt %s -split-input-file --allocate-shared-memory-cpu --convert-triton-cpu-to-llvm | FileCheck %s -check-prefix=MASKED-OP
-// RUN: triton-opt %s -split-input-file --allocate-shared-memory-cpu --convert-triton-cpu-to-llvm -convert-masked-ops-to-llvm | FileCheck %s -check-prefix=LLVM
+// RUN: cpu_opt.py %s -split-input-file --allocate-shared-memory-cpu --convert-triton-cpu-to-llvm | %filecheck %s --check-prefix=MASKED-OP
+// RUN: cpu_opt.py %s -split-input-file --allocate-shared-memory-cpu --convert-triton-cpu-to-llvm -convert-masked-ops-to-llvm | %filecheck %s --check-prefix=LLVM
 
 // COM: Lowers tt.load and tt.store to TritonCPU masked_load/masked_store ops. Then re-runs the test suite lowering the masked ops to LLVM intrinsics.
 
 #blocked = #ttg.blocked<{sizePerThread = [2], threadsPerWarp = [1], warpsPerCTA = [1], order = [0]}>
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "cpu", "ttg.threads-per-warp" = 1 : i32} {
+  // MASKED-OP-LABEL: llvm.func @kernel
+  // LLVM-LABEL: llvm.func @kernel
   tt.func public @kernel(%arg0: !tt.ptr<i32> {tt.divisibility = 8 : i32}, %arg1: !tt.ptr<i32> {tt.divisibility = 8 : i32}) attributes {noinline = false} {
     %0 = tt.make_range {end = 64 : i32, start = 0 : i32} : tensor<64xi32, #blocked>
     %1 = tt.splat %arg0 : !tt.ptr<i32> -> tensor<64x!tt.ptr<i32>, #blocked>
@@ -30,7 +32,8 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.targ
 
 #blocked = #ttg.blocked<{sizePerThread = [8], threadsPerWarp = [1], warpsPerCTA = [1], order = [0]}>
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "cpu", "ttg.threads-per-warp" = 1 : i32} {
-    // LLVM-LABEL: masked_load_store
+    // MASKED-OP-LABEL: llvm.func @masked_load_store
+    // LLVM-LABEL: llvm.func @masked_load_store
     tt.func @masked_load_store(%x_ptr: !tt.ptr<f32> {tt.divisibility = 8 : i32}, %y_ptr: !tt.ptr<f32> {tt.divisibility = 8 : i32}, %n_elements: i32 {tt.divisibility = 8 : i32}) {
         %offsets = tt.make_range {end = 8 : i32, start = 0 : i32} : tensor<8xi32, #blocked>
         %n_elem_tensor = tt.splat %n_elements : i32 -> tensor<8xi32, #blocked>
@@ -59,7 +62,8 @@ module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.targ
 
 #blocked4 = #ttg.blocked<{sizePerThread = [1], threadsPerWarp = [8], warpsPerCTA = [1], order = [0]}>
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, "ttg.threads-per-warp" = 8 : i32} {
-  // MASKED-OP-LABEL: reduce_xor_max
+  // MASKED-OP-LABEL: llvm.func @reduce_xor_max
+  // LLVM-LABEL: llvm.func @reduce_xor_max
   tt.func @reduce_xor_max(%arg0: tensor<8xf32, #blocked4>) {
     %0 = "tt.reduce"(%arg0) <{axis = 0 : i32}> ({
     ^bb0(%arg1: f32, %arg2: f32):

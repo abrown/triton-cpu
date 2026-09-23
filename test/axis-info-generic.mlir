@@ -1,4 +1,4 @@
-// RUN: triton-opt %s -split-input-file --convert-triton-cpu-to-llvm | FileCheck %s
+// RUN: cpu_opt.py %s -split-input-file --convert-triton-cpu-to-llvm | %filecheck %s
 
 // COM: Tests that load alignments are properly forwarded through generic op regions
 

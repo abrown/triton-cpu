@@ -1,4 +1,4 @@
-// RUN: triton-opt %s -split-input-file --tritoncpu-tile-and-fuse | FileCheck %s
+// RUN: cpu_opt.py %s -split-input-file --tritoncpu-tile-and-fuse | %filecheck %s
 
 #blocked = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [1, 1], warpsPerCTA = [1, 1], order = [1, 0]}>
 #blocked1 = #ttg.blocked<{sizePerThread = [1, 8], threadsPerWarp = [1, 1], warpsPerCTA = [1, 1], order = [0, 1]}>

@@ -1,4 +1,4 @@
-// RUN: triton-opt %s -outline-dot-microkernel | FileCheck %s
+// RUN: cpu_opt.py %s -outline-dot-microkernel | %filecheck %s
 
 #blocked = #ttg.blocked<{sizePerThread = [16, 16], threadsPerWarp = [1, 1], warpsPerCTA = [1, 1], order = [1, 0]}>
 #blocked1 = #ttg.blocked<{sizePerThread = [1, 4], threadsPerWarp = [1, 1], warpsPerCTA = [1, 1], order = [1, 0]}>
