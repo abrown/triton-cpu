@@ -61,13 +61,11 @@ jobs:
         # Triton pin (ci/triton-hash.txt) for the missing fields.
         working-directory: triton-ext/ci
         run: |
-          ARTIFACT=$(python - <<'EOF'
-          import os, requests, probe_sysinfo
-          info = requests.get(f"https://raw.githubusercontent.com/triton-lang/triton/{os.environ['triton_commit_hash']}/cmake/llvm-info.json").json()
-          os_name, arch = probe_sysinfo.run(refine_os=True)
-          print(f"{info['llvm_hash'][:8]}-{os_name}-{arch}-{info['build_number']}")
-          EOF
-          )
+          INFO=$(curl -sSfL "https://raw.githubusercontent.com/triton-lang/triton/${triton_commit_hash}/cmake/llvm-info.json")
+          LLVM_HASH=$(echo "$INFO" | jq -r .llvm_hash | cut -c 1-8)
+          BUILD_NUMBER=$(echo "$INFO" | jq -r .build_number)
+          SYSTEM=$(REFINE_OS=1 python probe_sysinfo.py)
+          ARTIFACT="${LLVM_HASH}-${SYSTEM}-${BUILD_NUMBER}"
           echo "LLVM artifact: ${ARTIFACT}"
           echo "artifact=${ARTIFACT}" >> $GITHUB_OUTPUT
       - name: Cache LLVM artifact
