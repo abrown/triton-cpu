@@ -1,8 +1,8 @@
 diff --git a/python/test/gluon/test_core.py b/python/test/gluon/test_core.py
-index 4600318e5..0ffc5abf9 100644
+index 3f116a0087..5f40c539b9 100644
 --- a/python/test/gluon/test_core.py
 +++ b/python/test/gluon/test_core.py
-@@ -56,19 +56,20 @@ def copy_kernel(Out, In, numel, XBLOCK: ttgl.constexpr, layout: ttgl.constexpr):
+@@ -617,19 +617,20 @@ def copy_kernel(Out, In, numel, XBLOCK: ttgl.constexpr, layout: ttgl.constexpr):
      ttgl.store(Out + xoffset, data, xmask)
  
  
