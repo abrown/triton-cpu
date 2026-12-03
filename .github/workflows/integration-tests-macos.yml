@@ -90,6 +90,9 @@ jobs:
           python -m pip install -r triton-ext/requirements.txt
           python -m pip install torch==2.9.0 --index-url https://download.pytorch.org/whl/test/cpu
           python -m pip install pytest-xdist
+          # numpy, pandas and the like, which the local tests and the tutorials
+          # need too; the Triton wheel does not depend on them.
+          python -m pip install -r triton/python/test-requirements.txt
           pip freeze
       - name: Build and install Triton
         env:
@@ -156,16 +159,16 @@ jobs:
       - name: Run python tests on CPU
         working-directory: ./triton
         env:
-          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu
+          # `--device` comes from Triton's python/conftest.py, which pytest only
+          # finds when the test path directly follows the option's value.
+          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider
         run: |
           source ~/.venv/bin/activate
-          pip install -r python/test-requirements.txt
-
           skip_expr=$(python3 -c "tests = [l.strip() for l in open('../test/filtered_test_list.txt') if l.strip()]; print(' or '.join(tests))")
 
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 python/test/unit/language/test_core.py -k "not (${skip_expr})"
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 --device cpu python/test/unit/language/test_core.py -k "not (${skip_expr})"
 
-          $PYTEST python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
+          $PYTEST --device cpu python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
       - name: Run gluon tests
         working-directory: ./triton
         run: |

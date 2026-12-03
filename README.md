@@ -47,7 +47,9 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r triton-ext/requirements.txt torch
 ```
 
-Install Triton and LLVM (Linux; for macOS see [below](#macos)):
+Install Triton and LLVM from upstream's nightly builds. This works on Linux
+when the pinned commit has a nightly wheel; otherwise see
+[below](#without-a-nightly-wheel):
 
 ```bash
 HASH=$(cat triton.txt)
@@ -77,20 +79,26 @@ rebuilds incremental:
 TRITON_BACKENDS_IN_TREE=1 pip install -e . --no-build-isolation --no-deps -Cbuild-dir=build
 ```
 
-### macOS
+### Without a nightly wheel
 
-Triton publishes no macOS nightly wheels, so build Triton from source at the
-pinned commit with plugins enabled, then build the backend against it:
+Not every Triton commit has a nightly wheel, and Triton publishes none for
+macOS. In either case build Triton from source at the pinned commit with
+plugins enabled, then build the backend against it:
 
 ```bash
 git clone https://github.com/triton-lang/triton.git && cd triton && git checkout $(cat ../triton.txt)
-TRITON_EXT_ENABLED=1 pip wheel . --no-build-isolation --no-deps -w dist && pip install dist/triton-*.whl
+pip install -r python/requirements.txt
+TRITON_EXT_ENABLED=1 TRITON_BUILD_WITH_CLANG_LLD=1 pip wheel . --no-build-isolation --no-deps -w dist
+pip install dist/triton-*.whl
 cd ..
-export LLVM_INSTALL_DIR=$(ls -d ~/.triton/llvm/llvm-*-macos-*)
+export LLVM_INSTALL_DIR=$(ls -d ~/.triton/llvm/llvm-*-macos-*)  # on Linux: llvm-*-ubuntu-*
 TRITON_BACKENDS_IN_TREE=1 make build && make install
 ```
 
 ## Test
+
+The tests need `numpy` (and the tutorials the rest of Triton's
+`python/test-requirements.txt`), which the Triton wheel does not depend on.
 
 ```bash
 make test         # .mlir tests in test/ and pytest tests in python/test/

@@ -21,8 +21,8 @@ jobs:
       RUNNER_TYPE: ${{ matrix.runner[0] }}
       TRITON_DISABLE_LINE_INFO: 1
     steps:
-      - name: Install boost and clang
-        run: sudo apt-get update && sudo apt-get install -y libboost-fiber-dev clang
+      - name: Install boost, clang and lld
+        run: sudo apt-get update && sudo apt-get install -y libboost-fiber-dev clang lld
       - name: Checkout CPU backend
         uses: actions/checkout@v7
         with:
@@ -47,13 +47,28 @@ jobs:
           pip freeze
       - name: Print CPU information
         run: cpuinfo
-      - name: Install Triton nightly wheel
-        # A wheel for the pinned commit, built upstream with TRITON_EXT_ENABLED;
-        # the Python-3.12+ wheels are abi3.
+
+      # Triton comes from the nightly wheel for the pinned commit when upstream
+      # published one (built with TRITON_EXT_ENABLED; the Python-3.12+ wheels
+      # are abi3), and from a source build of that commit otherwise.
+      - name: Look for a Triton nightly wheel
+        id: nightly
         run: |
-          WHEEL=$(python triton-ext/ci/download_triton_wheel.py nightly "triton-*+git${triton_short_hash}-cp312-abi3-*x86_64*.whl")
+          WHEEL_PATTERN="triton-*+git${triton_short_hash}-cp312-abi3-*x86_64*.whl"
+          echo "wheel_pattern=${WHEEL_PATTERN}" >> ${GITHUB_ENV}
+          if DRY_RUN=1 python triton-ext/ci/download_triton_wheel.py nightly "${WHEEL_PATTERN}"; then
+            echo "found=true" >> $GITHUB_OUTPUT
+          else
+            echo "No nightly wheel for Triton ${triton_short_hash}; building it from source."
+            echo "found=false" >> $GITHUB_OUTPUT
+          fi
+      - name: Install Triton nightly wheel
+        if: steps.nightly.outputs.found == 'true'
+        run: |
+          WHEEL=$(python triton-ext/ci/download_triton_wheel.py nightly "${wheel_pattern}")
           pip install "$WHEEL"
       - name: Compute LLVM artifact name
+        if: steps.nightly.outputs.found == 'true'
         id: llvm
         # The LLVM build Triton pins at our commit, named the way Triton's CI
         # publishes it: `<hash>-<os>-<arch>-<build-number>`. Spelled out in
@@ -69,16 +84,62 @@ jobs:
           echo "LLVM artifact: ${ARTIFACT}"
           echo "artifact=${ARTIFACT}" >> $GITHUB_OUTPUT
       - name: Cache LLVM artifact
+        if: steps.nightly.outputs.found == 'true'
         id: cache-llvm
         uses: actions/cache@v6
         with:
           path: triton-ext/llvm-${{ steps.llvm.outputs.artifact }}
           key: llvm-${{ steps.llvm.outputs.artifact }}
       - name: Download LLVM artifact
-        if: steps.cache-llvm.outputs.cache-hit != 'true'
+        if: steps.nightly.outputs.found == 'true' && steps.cache-llvm.outputs.cache-hit != 'true'
         # Extracted into triton-ext/, where triton-ext's cmake looks for it.
         working-directory: triton-ext
         run: python ci/download_llvm.py ${{ steps.llvm.outputs.artifact }}
+
+      # The Triton sources: for upstream's tests (below) and, without a nightly
+      # wheel, to build Triton from.
+      - name: Checkout Triton upstream repo
+        uses: actions/checkout@v7
+        with:
+          repository: triton-lang/triton
+          path: triton
+          ref: ${{ env.triton_commit_hash }}
+      - name: Apply Triton test patches
+        working-directory: ./triton
+        run: git apply -v ${GITHUB_WORKSPACE}/.github/patches/*.patch
+      - name: Install Triton's test requirements
+        # numpy, pandas and the like, which the local tests and the tutorials
+        # need too; the Triton wheel does not depend on them.
+        run: python -m pip install -r triton/python/test-requirements.txt
+      - name: Cache the Triton source build
+        if: steps.nightly.outputs.found != 'true'
+        id: cache-triton
+        uses: actions/cache@v6
+        with:
+          # The wheel and the LLVM that Triton's build downloaded for it.
+          path: |
+            ~/triton-wheel
+            ~/.triton/llvm
+          key: ${{ runner.os }}-${{ runner.arch }}-triton-ext-wheel-${{ env.triton_commit_hash }}
+      - name: Build Triton from source
+        if: steps.nightly.outputs.found != 'true' && steps.cache-triton.outputs.cache-hit != 'true'
+        working-directory: ./triton
+        env:
+          # As upstream builds its nightly abi3 wheels.
+          TRITON_EXT_ENABLED: 1
+          TRITON_BUILD_WITH_CLANG_LLD: 1
+          TRITON_STABLE_ABI: 1
+          MAX_JOBS: 8
+        run: |
+          python -m pip install -r python/requirements.txt
+          python -m pip wheel . --no-build-isolation --no-deps -w ~/triton-wheel
+      - name: Install the Triton source build
+        if: steps.nightly.outputs.found != 'true'
+        run: |
+          python -m pip install ~/triton-wheel/triton-*.whl
+          # The backend builds against the LLVM that Triton was built against.
+          echo "LLVM_INSTALL_DIR=$(ls -d ~/.triton/llvm/llvm-*-ubuntu-*)" >> ${GITHUB_ENV}
+
       - name: Build and install the CPU backend
         env:
           # The backend is a plugin loaded through the `triton.backends`
@@ -105,32 +166,23 @@ jobs:
         run: |
           TRITON_CPU_ENABLE_TILE_AND_FUSE=1 TRITON_ALWAYS_COMPILE=1 python -m pytest python/tutorials/06-fused-attention.py
 
-      # Upstream Triton's tests, run against the installed wheel. Only the
-      # source tree is needed (no build); `--import-mode=importlib` keeps
-      # `python/triton` in the checkout from shadowing the installed package.
-      - name: Checkout Triton upstream repo
-        uses: actions/checkout@v7
-        with:
-          repository: triton-lang/triton
-          path: triton
-          ref: ${{ env.triton_commit_hash }}
-      - name: Apply Triton test patches
-        working-directory: ./triton
-        run: git apply -v ${GITHUB_WORKSPACE}/.github/patches/*.patch
+      # Upstream Triton's tests, run against the installed wheel;
+      # `--import-mode=importlib` keeps `python/triton` in the checkout from
+      # shadowing the installed package.
       - name: Run python tests on CPU
         working-directory: ./triton
         env:
-          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider --device cpu
+          # `--device` comes from Triton's python/conftest.py, which pytest only
+          # finds when the test path directly follows the option's value.
+          PYTEST: python -m pytest --import-mode=importlib -p no:cacheprovider
         run: |
-          pip install -r python/test-requirements.txt
-
           skip_expr=$(python3 -c "tests = [l.strip() for l in open('../test/filtered_test_list.txt') if l.strip()]; print(' or '.join(tests))")
 
-          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 python/test/unit/language/test_core.py -k "not (${skip_expr})"
+          TRITON_CPU_ENABLE_TILE_AND_FUSE=1 $PYTEST -n 4 --device cpu python/test/unit/language/test_core.py -k "not (${skip_expr})"
 
-          TRITON_CPU_WARP_SIZE=4 $PYTEST python/test/unit/language/test_core.py -k "(test_reduce1d or test_load_store_same_ptr) and not test_reduce1d[1-sum-float16-512]"
+          TRITON_CPU_WARP_SIZE=4 $PYTEST --device cpu python/test/unit/language/test_core.py -k "(test_reduce1d or test_load_store_same_ptr) and not test_reduce1d[1-sum-float16-512]"
 
-          $PYTEST python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
+          $PYTEST --device cpu python/test/unit/runtime/test_launch.py -k "not test_launch_with_options and not test_memory_leak and not test_launch_shared_memory_out_of_resources"
       - name: Run gluon tests
         working-directory: ./triton
         run: |

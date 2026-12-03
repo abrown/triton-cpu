@@ -30,12 +30,24 @@ jobs:
           echo "Found Triton commit hash: ${TRITON_COMMIT_HASH}"
           echo "triton_commit_hash=${TRITON_COMMIT_HASH}" >> ${GITHUB_ENV}
       - name: Get the latest Triton commit hash with a nightly wheel
-        # The backend is built against a nightly Triton wheel, so the pin must
-        # be a commit that has one; not every upstream commit does.
+        # CI installs the nightly Triton wheel for the pin (and builds Triton
+        # from source without one), so prefer a commit that has a wheel; not
+        # every upstream commit does. Only ever move the pin forward: when
+        # upstream stops publishing wheels, the newest one predates the pin.
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_COMMIT=$(python triton-ext/ci/fetch_triton_hash.py)
-          echo "Latest Triton commit hash: ${LATEST_COMMIT}"
-          echo "${LATEST_COMMIT}" > triton.txt
+          if ! LATEST_COMMIT=$(python triton-ext/ci/fetch_triton_hash.py); then
+            echo "Keeping ${triton_commit_hash}: no recent Triton commit has a nightly wheel."
+            exit 0
+          fi
+          echo "Latest Triton commit hash with a nightly wheel: ${LATEST_COMMIT}"
+          STATUS=$(gh api "repos/triton-lang/triton/compare/${triton_commit_hash}...${LATEST_COMMIT}" -q .status)
+          if [ "${STATUS}" = "ahead" ]; then
+            echo "${LATEST_COMMIT}" > triton.txt
+          else
+            echo "Keeping ${triton_commit_hash}: ${LATEST_COMMIT} is not newer (${STATUS})."
+          fi
       - name: Compare hashes
         id: compare
         run: |
