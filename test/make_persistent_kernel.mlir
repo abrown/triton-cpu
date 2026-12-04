@@ -1,4 +1,4 @@
-// RUN: cpu_opt.py %s -split-input-file --make-persistent-kernel | %filecheck %s
+// RUN: triton-cpu-opt %s -split-input-file --make-persistent-kernel | %filecheck %s
 
 #blocked = #ttg.blocked<{sizePerThread = [16], threadsPerWarp = [1], warpsPerCTA = [1], order = [0]}>
 module attributes {"ttg.num-ctas" = 1 : i32, "ttg.num-warps" = 1 : i32, ttg.target = "cpu", "ttg.threads-per-warp" = 1 : i32} {

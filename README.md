@@ -105,7 +105,7 @@ make test         # .mlir tests in test/ and pytest tests in python/test/
 make test-nexus   # the Nexus launcher path (requires `pip install knexus`)
 ```
 
-The `.mlir` tests run through `test/cpu_opt.py`, a `triton-opt`-like driver
+The `.mlir` tests run through `test/triton-cpu-opt`, a `triton-opt`-like driver
 over the installed backend, and the `filecheck` package; see
 `triton-ext/testing/README.md`.
 

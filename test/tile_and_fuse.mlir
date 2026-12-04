@@ -1,4 +1,4 @@
-// RUN: cpu_opt.py %s -split-input-file --tritoncpu-tile-and-fuse -canonicalize 2>/dev/null | %filecheck %s
+// RUN: triton-cpu-opt %s -split-input-file --tritoncpu-tile-and-fuse -canonicalize 2>/dev/null | %filecheck %s
 
 
 // Basic fusion: make_range, splat, addptr, and load should all be fused into

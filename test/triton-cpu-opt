@@ -10,7 +10,7 @@ file, printing the result to stdout for the `filecheck` package.
 Passes are given as `--<pass-arg>[=<options>]`, using the same names and
 option syntax as `triton-opt`, e.g.
 
-    cpu_opt.py input.mlir --tritoncpu-accelerate-matmul="canonicalize-k-loop=true" --canonicalize
+    triton-cpu-opt input.mlir --tritoncpu-accelerate-matmul="canonicalize-k-loop=true" --canonicalize
 
 The input is always split on `// -----` (as with `-split-input-file`, which is
 accepted and ignored).

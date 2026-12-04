@@ -1,4 +1,4 @@
-// RUN: cpu_opt.py %s -split-input-file --convert-triton-cpu-to-llvm | %filecheck %s
+// RUN: triton-cpu-opt %s -split-input-file --convert-triton-cpu-to-llvm | %filecheck %s
 
 // COM: Verify that emitNestedLoops emits exactly one LLVM loop level per block
 // COM: dimension, rather than a single flat loop with div/mod index arithmetic.
